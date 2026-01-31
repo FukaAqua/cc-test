@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Space Invaders</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #000;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      overflow: hidden;
+      font-family: "Courier New", monospace;
+    }
+    canvas {
+      border: 1px solid #333;
+      image-rendering: pixelated;
+    }
+  </style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+const W = 640;
+const H = 480;
+canvas.width = W;
+canvas.height = H;
+
+// --- Game State ---
+let score, lives, level, gameOver, gameWin, paused;
+let player, bullets, enemyBullets, invaders, barriers, ufo;
+let invaderDir, invaderSpeed, invaderDropAmount, invaderShootTimer;
+let ufoTimer, ufoActive;
+let keys = {};
+let shootCooldown = 0;
+let frameCount = 0;
+let starField = [];
+
+// Generate star field
+for (let i = 0; i < 80; i++) {
+  starField.push({
+    x: Math.random() * W,
+    y: Math.random() * H,
+    size: Math.random() * 1.5 + 0.5,
+    brightness: Math.random() * 0.5 + 0.3
+  });
+}
+
+function initGame() {
+  score = 0;
+  lives = 3;
+  level = 1;
+  gameOver = false;
+  gameWin = false;
+  paused = false;
+  initLevel();
+}
+
+function initLevel() {
+  player = { x: W / 2 - 15, y: H - 50, w: 30, h: 16, speed: 4 };
+  bullets = [];
+  enemyBullets = [];
+  invaders = [];
+  barriers = [];
+  ufo = null;
+  ufoActive = false;
+  ufoTimer = 600;
+  invaderDir = 1;
+  invaderSpeed = 0.4 + level * 0.15;
+  invaderDropAmount = 12;
+  invaderShootTimer = 0;
+  shootCooldown = 0;
+
+  // Create invaders: 5 rows x 11 columns
+  const types = [2, 1, 1, 0, 0]; // top row=type2, next=type1, bottom=type0
+  const points = [30, 20, 20, 10, 10];
+  for (let row = 0; row < 5; row++) {
+    for (let col = 0; col < 11; col++) {
+      invaders.push({
+        x: 60 + col * 48,
+        y: 60 + row * 36,
+        w: 24,
+        h: 16,
+        type: types[row],
+        points: points[row],
+        alive: true,
+        frame: 0
+      });
+    }
+  }
+
+  // Create barriers
+  for (let i = 0; i < 4; i++) {
+    const bx = 90 + i * 140;
+    const by = H - 110;
+    // Each barrier is a grid of small blocks
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 6; c++) {
+        // Cut out bottom corners
+        if (r >= 3 && (c <= 1 || c >= 4)) continue;
+        barriers.push({ x: bx + c * 6, y: by + r * 6, w: 6, h: 6, hp: 3 });
+      }
+    }
+  }
+}
+
+// --- Drawing ---
+function drawPlayer() {
+  ctx.fillStyle = "#0f0";
+  // Body
+  ctx.fillRect(player.x, player.y + 4, player.w, player.h - 4);
+  // Cannon
+  ctx.fillRect(player.x + 12, player.y, 6, 6);
+  ctx.fillRect(player.x + 14, player.y - 2, 2, 4);
+}
+
+function drawInvader(inv) {
+  const f = inv.frame;
+  ctx.save();
+  ctx.translate(inv.x, inv.y);
+
+  if (inv.type === 0) {
+    // Squid-like (bottom rows)
+    ctx.fillStyle = "#5f5";
+    ctx.fillRect(4, 0, 16, 4);
+    ctx.fillRect(2, 4, 20, 4);
+    ctx.fillRect(0, 8, 24, 4);
+    ctx.fillRect(4, 12, 4, 4);
+    ctx.fillRect(16, 12, 4, 4);
+    if (f === 0) {
+      ctx.fillRect(0, 12, 4, 4);
+      ctx.fillRect(20, 12, 4, 4);
+    } else {
+      ctx.fillRect(8, 12, 4, 4);
+      ctx.fillRect(12, 12, 4, 4);
+    }
+  } else if (inv.type === 1) {
+    // Crab-like (middle rows)
+    ctx.fillStyle = "#5ff";
+    ctx.fillRect(6, 0, 12, 4);
+    ctx.fillRect(2, 4, 20, 4);
+    ctx.fillRect(0, 8, 24, 4);
+    ctx.fillRect(2, 12, 6, 4);
+    ctx.fillRect(16, 12, 6, 4);
+    if (f === 0) {
+      ctx.fillRect(0, 4, 4, 4);
+      ctx.fillRect(20, 4, 4, 4);
+    } else {
+      ctx.fillRect(0, 12, 4, 4);
+      ctx.fillRect(20, 12, 4, 4);
+    }
+  } else {
+    // Octopus-like (top row)
+    ctx.fillStyle = "#f5f";
+    ctx.fillRect(8, 0, 8, 4);
+    ctx.fillRect(4, 4, 16, 4);
+    ctx.fillRect(0, 8, 24, 4);
+    ctx.fillRect(2, 12, 4, 4);
+    ctx.fillRect(18, 12, 4, 4);
+    if (f === 0) {
+      ctx.fillRect(0, 4, 4, 4);
+      ctx.fillRect(20, 4, 4, 4);
+      ctx.fillRect(8, 12, 4, 4);
+      ctx.fillRect(12, 12, 4, 4);
+    } else {
+      ctx.fillRect(6, 12, 4, 4);
+      ctx.fillRect(14, 12, 4, 4);
+    }
+  }
+
+  // Eyes
+  ctx.fillStyle = "#000";
+  ctx.fillRect(6, 6, 4, 4);
+  ctx.fillRect(14, 6, 4, 4);
+
+  ctx.restore();
+}
+
+function drawUFO() {
+  if (!ufo) return;
+  ctx.fillStyle = "#f33";
+  ctx.fillRect(ufo.x + 8, ufo.y, 16, 4);
+  ctx.fillRect(ufo.x + 4, ufo.y + 4, 24, 4);
+  ctx.fillRect(ufo.x, ufo.y + 8, 32, 4);
+  ctx.fillRect(ufo.x + 4, ufo.y + 12, 24, 2);
+  // Dome
+  ctx.fillStyle = "#f88";
+  ctx.fillRect(ufo.x + 12, ufo.y - 2, 8, 4);
+}
+
+function drawBarriers() {
+  barriers.forEach(b => {
+    const g = Math.floor((b.hp / 3) * 200) + 55;
+    ctx.fillStyle = `rgb(0, ${g}, 0)`;
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+  });
+}
+
+function drawBullets() {
+  ctx.fillStyle = "#fff";
+  bullets.forEach(b => ctx.fillRect(b.x, b.y, 2, 8));
+
+  enemyBullets.forEach(b => {
+    ctx.fillStyle = b.type === 0 ? "#ff0" : "#f80";
+    if (b.type === 0) {
+      // Zigzag bullet
+      ctx.fillRect(b.x + (Math.floor(b.y / 4) % 2) * 2, b.y, 2, 4);
+      ctx.fillRect(b.x + ((Math.floor(b.y / 4) + 1) % 2) * 2, b.y + 4, 2, 4);
+    } else {
+      // Straight bullet
+      ctx.fillRect(b.x, b.y, 2, 8);
+    }
+  });
+}
+
+function drawHUD() {
+  ctx.fillStyle = "#fff";
+  ctx.font = "16px 'Courier New', monospace";
+  ctx.textAlign = "left";
+  ctx.fillText(`SCORE: ${score}`, 10, 22);
+  ctx.textAlign = "center";
+  ctx.fillText(`LEVEL ${level}`, W / 2, 22);
+  ctx.textAlign = "right";
+
+  // Draw lives as small ships
+  ctx.fillText("LIVES:", W - 90, 22);
+  for (let i = 0; i < lives; i++) {
+    ctx.fillStyle = "#0f0";
+    ctx.fillRect(W - 70 + i * 22, 12, 16, 8);
+    ctx.fillRect(W - 64 + i * 22, 8, 4, 6);
+  }
+
+  // Bottom line
+  ctx.fillStyle = "#0f0";
+  ctx.fillRect(0, H - 20, W, 1);
+}
+
+function drawStars() {
+  starField.forEach(s => {
+    const flicker = s.brightness + Math.sin(frameCount * 0.02 + s.x) * 0.1;
+    ctx.fillStyle = `rgba(255, 255, 255, ${Math.max(0, Math.min(1, flicker))})`;
+    ctx.fillRect(s.x, s.y, s.size, s.size);
+  });
+}
+
+// --- Explosions ---
+let explosions = [];
+
+function addExplosion(x, y, color, size) {
+  for (let i = 0; i < size; i++) {
+    explosions.push({
+      x: x,
+      y: y,
+      vx: (Math.random() - 0.5) * 4,
+      vy: (Math.random() - 0.5) * 4,
+      life: 20 + Math.random() * 15,
+      color: color,
+      size: Math.random() * 3 + 1
+    });
+  }
+}
+
+function updateExplosions() {
+  explosions.forEach(e => {
+    e.x += e.vx;
+    e.y += e.vy;
+    e.life--;
+    e.size *= 0.97;
+  });
+  explosions = explosions.filter(e => e.life > 0);
+}
+
+function drawExplosions() {
+  explosions.forEach(e => {
+    const alpha = e.life / 35;
+    ctx.fillStyle = e.color.replace("1)", `${alpha})`);
+    ctx.fillRect(e.x, e.y, e.size, e.size);
+  });
+}
+
+// --- Update ---
+function update() {
+  if (gameOver || gameWin || paused) return;
+
+  frameCount++;
+
+  // Player movement
+  if (keys["ArrowLeft"] || keys["a"]) player.x -= player.speed;
+  if (keys["ArrowRight"] || keys["d"]) player.x += player.speed;
+  player.x = Math.max(0, Math.min(W - player.w, player.x));
+
+  // Shooting
+  if (shootCooldown > 0) shootCooldown--;
+  if ((keys[" "] || keys["ArrowUp"]) && shootCooldown === 0 && bullets.length < 2) {
+    bullets.push({ x: player.x + 14, y: player.y - 8 });
+    shootCooldown = 15;
+  }
+
+  // Update player bullets
+  bullets.forEach(b => b.y -= 6);
+  bullets = bullets.filter(b => b.y > -10);
+
+  // Update enemy bullets
+  enemyBullets.forEach(b => b.y += b.speed);
+  enemyBullets = enemyBullets.filter(b => b.y < H);
+
+  // Invader animation
+  if (frameCount % 30 === 0) {
+    invaders.forEach(inv => { if (inv.alive) inv.frame = 1 - inv.frame; });
+  }
+
+  // Move invaders
+  let aliveInvaders = invaders.filter(i => i.alive);
+  let shouldDrop = false;
+
+  aliveInvaders.forEach(inv => {
+    inv.x += invaderDir * invaderSpeed;
+  });
+
+  // Check edges
+  aliveInvaders.forEach(inv => {
+    if (inv.x <= 4 || inv.x + inv.w >= W - 4) shouldDrop = true;
+  });
+
+  if (shouldDrop) {
+    invaderDir *= -1;
+    aliveInvaders.forEach(inv => {
+      inv.y += invaderDropAmount;
+    });
+    // Speed up slightly on each drop
+    invaderSpeed += 0.08;
+  }
+
+  // Speed up as fewer invaders remain
+  const ratio = aliveInvaders.length / 55;
+  const dynamicSpeed = invaderSpeed + (1 - ratio) * 1.5;
+  aliveInvaders.forEach(inv => {
+    inv.x += invaderDir * (dynamicSpeed - invaderSpeed);
+  });
+
+  // Invader shooting
+  invaderShootTimer++;
+  const shootInterval = Math.max(20, 60 - level * 5);
+  if (invaderShootTimer >= shootInterval && aliveInvaders.length > 0) {
+    invaderShootTimer = 0;
+    // Pick a random bottom invader from each column
+    const columns = {};
+    aliveInvaders.forEach(inv => {
+      const col = Math.round(inv.x / 48);
+      if (!columns[col] || inv.y > columns[col].y) {
+        columns[col] = inv;
+      }
+    });
+    const bottomInvaders = Object.values(columns);
+    const shooter = bottomInvaders[Math.floor(Math.random() * bottomInvaders.length)];
+    enemyBullets.push({
+      x: shooter.x + shooter.w / 2,
+      y: shooter.y + shooter.h,
+      speed: 2.5 + level * 0.3,
+      type: Math.random() < 0.5 ? 0 : 1
+    });
+  }
+
+  // UFO
+  ufoTimer--;
+  if (ufoTimer <= 0 && !ufoActive) {
+    ufoActive = true;
+    ufo = {
+      x: -32,
+      y: 30,
+      w: 32,
+      h: 14,
+      dir: 1,
+      points: [50, 100, 150, 300][Math.floor(Math.random() * 4)]
+    };
+    if (Math.random() < 0.5) {
+      ufo.x = W + 32;
+      ufo.dir = -1;
+    }
+  }
+  if (ufo) {
+    ufo.x += ufo.dir * 1.5;
+    if (ufo.x < -40 || ufo.x > W + 40) {
+      ufo = null;
+      ufoActive = false;
+      ufoTimer = 400 + Math.floor(Math.random() * 400);
+    }
+  }
+
+  // --- Collisions ---
+
+  // Player bullets vs invaders
+  bullets.forEach(b => {
+    invaders.forEach(inv => {
+      if (inv.alive && rectCollide(b.x, b.y, 2, 8, inv.x, inv.y, inv.w, inv.h)) {
+        inv.alive = false;
+        b.y = -100;
+        score += inv.points;
+        const colors = ["rgba(100,255,100,1)", "rgba(100,255,255,1)", "rgba(255,100,255,1)"];
+        addExplosion(inv.x + inv.w / 2, inv.y + inv.h / 2, colors[inv.type], 12);
+      }
+    });
+  });
+
+  // Player bullets vs UFO
+  if (ufo) {
+    bullets.forEach(b => {
+      if (rectCollide(b.x, b.y, 2, 8, ufo.x, ufo.y, ufo.w, ufo.h)) {
+        b.y = -100;
+        score += ufo.points;
+        addExplosion(ufo.x + 16, ufo.y + 7, "rgba(255,80,80,1)", 20);
+        // Show points
+        explosions.push({
+          x: ufo.x + 8, y: ufo.y, vx: 0, vy: -0.5,
+          life: 60, color: "rgba(255,255,255,1)", size: 0, text: ufo.points
+        });
+        ufo = null;
+        ufoActive = false;
+        ufoTimer = 400 + Math.floor(Math.random() * 400);
+      }
+    });
+  }
+
+  // Player bullets vs barriers
+  bullets.forEach(b => {
+    barriers.forEach(bar => {
+      if (rectCollide(b.x, b.y, 2, 8, bar.x, bar.y, bar.w, bar.h)) {
+        b.y = -100;
+        bar.hp--;
+      }
+    });
+  });
+
+  // Enemy bullets vs barriers
+  enemyBullets.forEach(b => {
+    barriers.forEach(bar => {
+      if (rectCollide(b.x, b.y, 2, 8, bar.x, bar.y, bar.w, bar.h)) {
+        b.y = H + 100;
+        bar.hp--;
+      }
+    });
+  });
+
+  // Remove destroyed barriers
+  barriers = barriers.filter(b => b.hp > 0);
+
+  // Enemy bullets vs player
+  enemyBullets.forEach(b => {
+    if (rectCollide(b.x, b.y, 2, 8, player.x, player.y, player.w, player.h)) {
+      b.y = H + 100;
+      lives--;
+      addExplosion(player.x + player.w / 2, player.y + player.h / 2, "rgba(0,255,0,1)", 25);
+      if (lives <= 0) {
+        gameOver = true;
+      } else {
+        // Reset player position
+        player.x = W / 2 - 15;
+      }
+    }
+  });
+
+  // Invaders reaching player level
+  aliveInvaders.forEach(inv => {
+    if (inv.y + inv.h >= player.y) {
+      gameOver = true;
+    }
+  });
+
+  // Check win
+  if (aliveInvaders.length === 0) {
+    level++;
+    if (level > 10) {
+      gameWin = true;
+    } else {
+      initLevel();
+    }
+  }
+
+  updateExplosions();
+}
+
+function rectCollide(x1, y1, w1, h1, x2, y2, w2, h2) {
+  return x1 < x2 + w2 && x1 + w1 > x2 && y1 < y2 + h2 && y1 + h1 > y2;
+}
+
+// --- Render ---
+function render() {
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, W, H);
+
+  drawStars();
+  drawBarriers();
+  drawBullets();
+
+  invaders.forEach(inv => { if (inv.alive) drawInvader(inv); });
+
+  drawUFO();
+
+  if (!gameOver) drawPlayer();
+
+  drawExplosions();
+
+  // Draw point text from explosions
+  explosions.forEach(e => {
+    if (e.text) {
+      ctx.fillStyle = `rgba(255,255,255,${e.life / 60})`;
+      ctx.font = "12px 'Courier New', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(e.text, e.x, e.y);
+    }
+  });
+
+  drawHUD();
+
+  if (gameOver) {
+    drawOverlay("GAME OVER", `SCORE: ${score}`, "PRESS ENTER TO RESTART");
+  } else if (gameWin) {
+    drawOverlay("CONGRATULATIONS!", `FINAL SCORE: ${score}`, "PRESS ENTER TO RESTART");
+  } else if (paused) {
+    drawOverlay("PAUSED", "", "PRESS P TO RESUME");
+  }
+
+  // Title screen instructions (first few seconds)
+  if (frameCount < 180 && !gameOver && !gameWin) {
+    const alpha = frameCount < 120 ? 1 : (180 - frameCount) / 60;
+    ctx.fillStyle = `rgba(255,255,255,${alpha})`;
+    ctx.font = "14px 'Courier New', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("← → : MOVE    SPACE : SHOOT    P : PAUSE", W / 2, H - 4);
+  }
+}
+
+function drawOverlay(title, subtitle, action) {
+  ctx.fillStyle = "rgba(0, 0, 0, 0.7)";
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = "#fff";
+  ctx.font = "bold 36px 'Courier New', monospace";
+  ctx.textAlign = "center";
+  ctx.fillText(title, W / 2, H / 2 - 30);
+
+  if (subtitle) {
+    ctx.font = "20px 'Courier New', monospace";
+    ctx.fillStyle = "#0f0";
+    ctx.fillText(subtitle, W / 2, H / 2 + 10);
+  }
+
+  // Blink effect
+  if (Math.floor(frameCount / 30) % 2 === 0) {
+    ctx.font = "16px 'Courier New', monospace";
+    ctx.fillStyle = "#aaa";
+    ctx.fillText(action, W / 2, H / 2 + 50);
+  }
+}
+
+// --- Input ---
+window.addEventListener("keydown", e => {
+  keys[e.key] = true;
+
+  if (e.key === "p" || e.key === "P") {
+    if (!gameOver && !gameWin) paused = !paused;
+  }
+
+  if (e.key === "Enter" && (gameOver || gameWin)) {
+    initGame();
+  }
+
+  // Prevent scrolling with arrow keys / space
+  if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "].includes(e.key)) {
+    e.preventDefault();
+  }
+});
+
+window.addEventListener("keyup", e => {
+  keys[e.key] = false;
+});
+
+// --- Main Loop ---
+function gameLoop() {
+  update();
+  render();
+  requestAnimationFrame(gameLoop);
+}
+
+initGame();
+gameLoop();
+</script>
+</body>
+</html>
